@@ -1,1 +1,185 @@
 
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.mylauncher.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.mylauncher.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+              <application android:label="My Launcher">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:launchMode="singleTask"
+                      android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/MainActivity.java <<'EOF'
+          package com.mylauncher.app;
+
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.text.*;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              private final List<ResolveInfo> all = new ArrayList<>();
+              private final List<ResolveInfo> shown = new ArrayList<>();
+              private BaseAdapter adapter;
+              private TextView info;
+              private EditText search;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+                  info = new TextView(this);
+                  info.setTextSize(16);
+                  info.setGravity(Gravity.CENTER);
+                  root.addView(info);
+
+                  search = new EditText(this);
+                  search.setHint("گەڕان...");
+                  search.setSingleLine(true);
+                  root.addView(search);
+
+                  GridView grid = new GridView(this);
+                  grid.setNumColumns(4);
+                  grid.setVerticalSpacing(dp(16));
+                  root.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(root);
+
+                  adapter = new BaseAdapter() {
+                      public int getCount() { return shown.size(); }
+                      public Object getItem(int i) { return shown.get(i); }
+                      public long getItemId(int i) { return i; }
+                      public View getView(int i, View old, ViewGroup parent) {
+                          TextView v = old != null ? (TextView) old : new TextView(MainActivity.this);
+                          ResolveInfo app = shown.get(i);
+                          android.graphics.drawable.Drawable icon = app.loadIcon(getPackageManager());
+                          icon.setBounds(0, 0, dp(52), dp(52));
+                          v.setCompoundDrawables(null, icon, null, null);
+                          v.setText(app.loadLabel(getPackageManager()));
+                          v.setGravity(Gravity.CENTER);
+                          v.setMaxLines(1);
+                          v.setEllipsize(TextUtils.TruncateAt.END);
+                          v.setTextSize(12);
+                          return v;
+                      }
+                  };
+                  grid.setAdapter(adapter);
+
+                  grid.setOnItemClickListener((p, v, i, id) -> {
+                      ActivityInfo a = shown.get(i).activityInfo;
+                      startActivity(new Intent(Intent.ACTION_MAIN)
+                          .addCategory(Intent.CATEGORY_LAUNCHER)
+                          .setClassName(a.packageName, a.name)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                  });
+
+                  grid.setOnItemLongClickListener((p, v, i, id) -> {
+                      String pkg = shown.get(i).activityInfo.packageName;
+                      startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                          Uri.parse("package:" + pkg)));
+                      return true;
+                  });
+
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { filter(); }
+                      public void afterTextChanged(Editable e) {}
+                  });
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  all.clear();
+                  all.addAll(getPackageManager().queryIntentActivities(main, 0));
+                  all.sort(new ResolveInfo.DisplayNameComparator(getPackageManager()));
+                  filter();
+
+                  BatteryManager battery = (BatteryManager) getSystemService(BATTERY_SERVICE);
+                  ActivityManager.MemoryInfo mem = new ActivityManager.MemoryInfo();
+                  ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mem);
+                  double gb = 1024.0 * 1024 * 1024;
+                  info.setText(String.format(Locale.US, "پاتری: %d%%   |   RAM: %.1f / %.1f GB",
+                      battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+                      (mem.totalMem - mem.availMem) / gb, mem.totalMem / gb));
+              }
+
+              private void filter() {
+                  String q = search.getText().toString().toLowerCase();
+                  shown.clear();
+                  for (ResolveInfo r : all) {
+                      if (r.loadLabel(getPackageManager()).toString().toLowerCase().contains(q)) shown.add(r);
+                  }
+                  adapter.notifyDataSetChanged();
+              }
+
+              private int dp(int v) {
+                  return Math.round(v * getResources().getDisplayMetrics().density);
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: my-launcher-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
